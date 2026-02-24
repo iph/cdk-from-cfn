@@ -128,9 +128,17 @@ pub enum ConditionValue {
     Function(Box<ConditionFunction>),
 
     // Cloudformation meta-functions
+    Base64(Box<ConditionValue>),
+    Cidr(Box<ConditionValue>, Box<ConditionValue>, Box<ConditionValue>),
     FindInMap(String, Box<ConditionValue>, Box<ConditionValue>),
-    Split(String, Box<ConditionValue>),
+    GetAtt(String, String),
+    GetAZs(Box<ConditionValue>),
+    ImportValue(Box<ConditionValue>),
+    Join(String, Vec<ConditionValue>),
     Select(usize, Box<ConditionValue>),
+    Split(String, Box<ConditionValue>),
+    Sub(String, Option<Vec<(String, ConditionValue)>>),
+
     // End of recursion, the base primitives to work with
     String(String),
     Ref(String),
@@ -165,6 +173,11 @@ impl<'de> serde::Deserialize<'de> for ConditionValue {
             ) -> Result<Self::Value, A::Error> {
                 let (variant, data) = data.variant::<String>()?;
                 match variant.as_str() {
+                    "Base64" => Ok(Self::Value::Base64(data.newtype_variant()?)),
+                    "Cidr" => {
+                        let (ip_block, count, cidr_bits) = data.newtype_variant()?;
+                        Ok(Self::Value::Cidr(ip_block, count, cidr_bits))
+                    }
                     "Condition" => Ok(Self::Value::Condition(data.newtype_variant()?)),
                     "FindInMap" => {
                         let (map_name, top_level_key, second_level_key) = data.newtype_variant()?;
@@ -174,13 +187,29 @@ impl<'de> serde::Deserialize<'de> for ConditionValue {
                             second_level_key,
                         ))
                     }
-                    "Split" => {
-                        let (delimiter, source_string) = data.newtype_variant()?;
-                        Ok(Self::Value::Split(delimiter, source_string))
+                    "GetAtt" => {
+                        let (logical_name, attribute_name) =
+                            data.newtype_variant::<StringOrGetAttPair>()?.into_pair()?;
+                        Ok(Self::Value::GetAtt(logical_name, attribute_name))
+                    }
+                    "GetAZs" => Ok(Self::Value::GetAZs(data.newtype_variant()?)),
+                    "ImportValue" => Ok(Self::Value::ImportValue(data.newtype_variant()?)),
+                    "Join" => {
+                        let (sep, list) = data.newtype_variant()?;
+                        Ok(Self::Value::Join(sep, list))
                     }
                     "Select" => {
                         let (index, source_array) = data.newtype_variant()?;
                         Ok(Self::Value::Select(index, source_array))
+                    }
+                    "Split" => {
+                        let (delimiter, source_string) = data.newtype_variant()?;
+                        Ok(Self::Value::Split(delimiter, source_string))
+                    }
+                    "Sub" => {
+                        let (string, replaces) =
+                            data.newtype_variant::<SubPayload>()?.into_pair();
+                        Ok(Self::Value::Sub(string, replaces))
                     }
                     "Ref" => Ok(Self::Value::Ref(data.newtype_variant()?)),
                     other => Ok(ConditionFunction::from_variant_access(other, data)?.into()),
@@ -208,6 +237,11 @@ impl<'de> serde::Deserialize<'de> for ConditionValue {
                     None => return Err(A::Error::invalid_length(0, &Self)),
                 };
                 match key.as_str() {
+                    "!Base64" | "Fn::Base64" => Ok(Self::Value::Base64(data.next_value()?)),
+                    "!Cidr" | "Fn::Cidr" => {
+                        let (ip_block, count, cidr_bits) = data.next_value()?;
+                        Ok(Self::Value::Cidr(ip_block, count, cidr_bits))
+                    }
                     "!Condition" | "Condition" => Ok(Self::Value::Condition(data.next_value()?)),
                     "!FindInMap" | "Fn::FindInMap" => {
                         let (map_name, top_level_key, second_level_key) = data.next_value()?;
@@ -217,15 +251,33 @@ impl<'de> serde::Deserialize<'de> for ConditionValue {
                             second_level_key,
                         ))
                     }
-                    "!Split" | "Fn::Split" => {
-                        let (delimiter, split_str) = data.next_value()?;
-                        Ok(Self::Value::Split(delimiter, split_str))
+                    "!GetAtt" | "Fn::GetAtt" => {
+                        let (logical_name, attribute_name) =
+                            data.next_value::<StringOrGetAttPair>()?.into_pair()?;
+                        Ok(Self::Value::GetAtt(logical_name, attribute_name))
+                    }
+                    "!GetAZs" | "Fn::GetAZs" => Ok(Self::Value::GetAZs(data.next_value()?)),
+                    "!ImportValue" | "Fn::ImportValue" => {
+                        Ok(Self::Value::ImportValue(data.next_value()?))
+                    }
+                    "!Join" | "Fn::Join" => {
+                        let (sep, list) = data.next_value()?;
+                        Ok(Self::Value::Join(sep, list))
                     }
                     "!Select" | "Fn::Select" => {
                         let (index_wrapped, array) =
                             data.next_value::<(StringOrUsize, Box<ConditionValue>)>()?;
                         let index = index_wrapped.into()?;
                         Ok(Self::Value::Select(index, array))
+                    }
+                    "!Split" | "Fn::Split" => {
+                        let (delimiter, split_str) = data.next_value()?;
+                        Ok(Self::Value::Split(delimiter, split_str))
+                    }
+                    "!Sub" | "Fn::Sub" => {
+                        let (string, replaces) =
+                            data.next_value::<SubPayload>()?.into_pair();
+                        Ok(Self::Value::Sub(string, replaces))
                     }
                     "!Ref" | "Ref" => Ok(Self::Value::Ref(data.next_value()?)),
                     other => Ok(ConditionFunction::from_map_access(other, &mut data)?.into()),
@@ -261,6 +313,46 @@ impl Singleton {
         match self {
             Self::Value(value) => value,
             Self::SingletonTuple((value,)) => value,
+        }
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(untagged)]
+enum StringOrGetAttPair {
+    String(String),
+    Pair(String, String),
+}
+
+impl StringOrGetAttPair {
+    fn into_pair<E: serde::de::Error>(self) -> Result<(String, String), E> {
+        match self {
+            Self::String(string) => match string.split_once('.') {
+                Some((left, right)) => Ok((left.into(), right.into())),
+                None => Err(E::invalid_value(
+                    serde::de::Unexpected::Str(&string),
+                    &"<logicalNameOfResource>.<attributeName>",
+                )),
+            },
+            Self::Pair(left, right) => Ok((left, right)),
+        }
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(untagged)]
+enum SubPayload {
+    String(String),
+    SingletonList((String,)),
+    StringAndObject(String, Option<Vec<(String, ConditionValue)>>),
+}
+
+impl SubPayload {
+    fn into_pair(self) -> (String, Option<Vec<(String, ConditionValue)>>) {
+        match self {
+            Self::String(string) => (string, None),
+            Self::SingletonList((string,)) => (string, None),
+            Self::StringAndObject(string, object) => (string, object),
         }
     }
 }

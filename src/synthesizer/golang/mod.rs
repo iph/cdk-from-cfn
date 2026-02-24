@@ -506,11 +506,25 @@ impl Inspectable for ConditionIr {
     fn uses_map_table(&self, name: &str) -> bool {
         match self {
             ConditionIr::Equals(lhs, rhs) => lhs.uses_map_table(name) || rhs.uses_map_table(name),
-            ConditionIr::Not(cond) => cond.uses_map_table(name),
-            ConditionIr::And(list) | ConditionIr::Or(list) => {
-                list.iter().any(|cond| cond.uses_map_table(name))
+            ConditionIr::Not(cond)
+            | ConditionIr::Base64(cond)
+            | ConditionIr::GetAZs(cond)
+            | ConditionIr::ImportValue(cond) => cond.uses_map_table(name),
+            ConditionIr::And(list)
+            | ConditionIr::Or(list)
+            | ConditionIr::Sub(list)
+            | ConditionIr::Join(_, list) => list.iter().any(|cond| cond.uses_map_table(name)),
+            ConditionIr::Map(map_name, tlk, slk) => {
+                map_name == name || tlk.uses_map_table(name) || slk.uses_map_table(name)
             }
-            ConditionIr::Map(map_name, _, _) => map_name == name,
+            ConditionIr::If(_, when_true, when_false) => {
+                when_true.uses_map_table(name) || when_false.uses_map_table(name)
+            }
+            ConditionIr::Cidr(ip_block, count, mask) => {
+                ip_block.uses_map_table(name)
+                    || count.uses_map_table(name)
+                    || mask.uses_map_table(name)
+            }
             ConditionIr::Condition(_) | ConditionIr::Str(_) | ConditionIr::Ref(_) => false,
             ConditionIr::Split(_, cond) => cond.uses_map_table(name),
             ConditionIr::Select(_, cond) => cond.uses_map_table(name),
@@ -679,6 +693,61 @@ impl GolangEmitter for ConditionIr {
                 slk.emit_golang(context, output, None)?;
                 output.text("]");
             }
+            Self::Base64(value) => {
+                output.text("cdk.Fn_Base64(");
+                value.emit_golang(context, output, None)?;
+                output.text(")");
+            }
+            Self::Cidr(ip_block, count, mask) => {
+                output.text("cdk.Fn_Cidr(");
+                ip_block.emit_golang(context, output, None)?;
+                output.text(", ");
+                count.emit_golang(context, output, None)?;
+                output.text(", ");
+                context.import_fmt();
+                output.text("jsii.String(fmt.Sprintf(\"%v\", ");
+                mask.emit_golang(context, output, None)?;
+                output.text("))");
+                output.text(")");
+            }
+            Self::GetAZs(region) => {
+                output.text("cdk.Fn_GetAzs(");
+                region.emit_golang(context, output, None)?;
+                output.text(")");
+            }
+            Self::If(cond, when_true, when_false) => {
+                context.insert_ternary();
+                let call = output.indent_with_options(IndentOptions {
+                    indent: INDENT,
+                    leading: Some(format!("{TERNARY}(").into()),
+                    trailing: Some(")".into()),
+                    trailing_newline: false,
+                });
+                call.line(format!(
+                    "{cond},",
+                    cond = golang_identifier(cond, IdentifierKind::Unexported)
+                ));
+                when_true.emit_golang(context, &call, Some(","))?;
+                when_false.emit_golang(context, &call, Some(","))?;
+            }
+            Self::ImportValue(import) => {
+                output.text("cdk.Fn_ImportValue(");
+                import.emit_golang(context, output, None)?;
+                output.text(")");
+            }
+            Self::Join(sep, list) => {
+                let items = output.indent_with_options(IndentOptions {
+                    indent: INDENT,
+                    leading: Some(
+                        format!("cdk.Fn_Join(jsii.String({sep:?}), &[]*string{{").into(),
+                    ),
+                    trailing: Some("})".into()),
+                    trailing_newline: false,
+                });
+                for item in list {
+                    item.emit_golang(context, &items, Some(","))?;
+                }
+            }
             ConditionIr::Split(sep, str) => {
                 output.text(format!("cdk.Fn_Split(jsii.String({sep:?}), "));
                 str.emit_golang(context, output, None)?;
@@ -688,6 +757,27 @@ impl GolangEmitter for ConditionIr {
                 output.text(format!("cdk.Fn_Select(jsii.Number({index:?}), "));
                 str.emit_golang(context, output, None)?;
                 output.text(")");
+            }
+            Self::Sub(parts) => {
+                let pattern = parts
+                    .iter()
+                    .map(|part| match part {
+                        ConditionIr::Str(val) => val.clone(),
+                        _ => "%v".into(),
+                    })
+                    .collect::<String>();
+                context.import_fmt();
+                output.text(format!("jsii.String(fmt.Sprintf({pattern:?}"));
+                for part in parts {
+                    match part {
+                        ConditionIr::Str(_) => {}
+                        part => {
+                            output.text(", ");
+                            part.emit_golang(context, output, None)?;
+                        }
+                    }
+                }
+                output.text("))");
             }
         }
         if let Some(trailer) = trailer {

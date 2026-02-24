@@ -401,6 +401,49 @@ impl ConditionIr {
                 right.emit_csharp(output, _schema);
             }
 
+            ConditionIr::Base64(value) => {
+                output.text("Fn.Base64(");
+                value.emit_csharp(output, _schema);
+                output.text(")");
+            }
+            ConditionIr::Cidr(ip_block, count, mask) => {
+                output.text("Fn.Cidr(");
+                ip_block.emit_csharp(output, _schema);
+                output.text(", ");
+                count.emit_csharp(output, _schema);
+                output.text(", ");
+                mask.emit_csharp(output, _schema);
+                output.text(")");
+            }
+            ConditionIr::GetAZs(region) => {
+                output.text("Fn.GetAzs(");
+                region.emit_csharp(output, _schema);
+                output.text(")");
+            }
+            ConditionIr::If(cond, when_true, when_false) => {
+                output.text(format!("{} ? ", camel_case(cond)));
+                when_true.emit_csharp(output, _schema);
+                output.text(" : ");
+                when_false.emit_csharp(output, _schema);
+            }
+            ConditionIr::ImportValue(import) => {
+                output.text("Fn.ImportValue(");
+                import.emit_csharp(output, _schema);
+                output.text(")");
+            }
+            ConditionIr::Join(sep, list) => {
+                output.text(format!(
+                    "string.Join(\"{sep}\", ",
+                    sep = sep.escape_debug()
+                ));
+                for (index, item) in list.iter().enumerate() {
+                    if index > 0 {
+                        output.text(", ");
+                    }
+                    item.emit_csharp(output, _schema);
+                }
+                output.text(")");
+            }
             ConditionIr::Map(map, top_level_key, second_level_key) => {
                 output.text(camel_case(map));
                 output.text("[");
@@ -424,6 +467,20 @@ impl ConditionIr {
                 output.text(format!("Fn.Select({index}, "));
                 str.emit_csharp(output, _schema);
                 output.text(")");
+            }
+            ConditionIr::Sub(parts) => {
+                output.text("$\"");
+                for part in parts {
+                    match part {
+                        ConditionIr::Str(lit) => output.text(lit.clone()),
+                        other => {
+                            output.text("{");
+                            other.emit_csharp(output, _schema);
+                            output.text("}");
+                        }
+                    }
+                }
+                output.text("\"");
             }
         }
     }

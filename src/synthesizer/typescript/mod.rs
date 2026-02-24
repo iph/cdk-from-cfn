@@ -749,6 +749,48 @@ fn synthesize_condition_recursive(val: &ConditionIr) -> String {
         }
         ConditionIr::Condition(x) => pretty_name(x),
         ConditionIr::Ref(x) => x.to_typescript().into(),
+        ConditionIr::Base64(x) => {
+            format!(
+                "cdk.Fn.base64({})",
+                synthesize_condition_recursive(x.as_ref())
+            )
+        }
+        ConditionIr::Cidr(ip_block, count, mask) => {
+            format!(
+                "cdk.Fn.cidr({}, {}, String({}))",
+                synthesize_condition_recursive(ip_block.as_ref()),
+                synthesize_condition_recursive(count.as_ref()),
+                synthesize_condition_recursive(mask.as_ref())
+            )
+        }
+        ConditionIr::GetAZs(region) => {
+            format!(
+                "cdk.Fn.getAzs({})",
+                synthesize_condition_recursive(region.as_ref())
+            )
+        }
+        ConditionIr::If(cond_name, if_true, if_false) => {
+            format!(
+                "{} ? {} : {}",
+                pretty_name(cond_name),
+                synthesize_condition_recursive(if_true.as_ref()),
+                synthesize_condition_recursive(if_false.as_ref())
+            )
+        }
+        ConditionIr::ImportValue(x) => {
+            format!(
+                "cdk.Fn.importValue({})",
+                synthesize_condition_recursive(x.as_ref())
+            )
+        }
+        ConditionIr::Join(sep, list) => {
+            let items: Vec<String> = list.iter().map(synthesize_condition_recursive).collect();
+            format!(
+                "[{}].join('{sep}')",
+                items.join(", "),
+                sep = sep.escape_debug()
+            )
+        }
         ConditionIr::Map(named_resource, l1, l2) => {
             format!(
                 "{}[{}][{}]",
@@ -768,6 +810,21 @@ fn synthesize_condition_recursive(val: &ConditionIr) -> String {
         ConditionIr::Select(index, l1) => {
             let str = synthesize_condition_recursive(l1.as_ref());
             format!("cdk.Fn.select({index}, {str})")
+        }
+        ConditionIr::Sub(parts) => {
+            let mut result = String::from("`");
+            for part in parts {
+                match part {
+                    ConditionIr::Str(lit) => result.push_str(lit),
+                    other => {
+                        result.push_str("${");
+                        result.push_str(&synthesize_condition_recursive(other));
+                        result.push('}');
+                    }
+                }
+            }
+            result.push('`');
+            result
         }
     }
 }

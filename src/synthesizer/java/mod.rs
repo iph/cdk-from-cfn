@@ -598,6 +598,39 @@ fn emit_conditions(condition: ConditionIr) -> String {
                 emit_conditions(*rhs)
             )
         }
+        ConditionIr::Base64(x) => {
+            format!("Fn.base64({})", emit_conditions(*x))
+        }
+        ConditionIr::Cidr(ip_block, count, mask) => {
+            format!(
+                "Fn.cidr({}, {}, String.valueOf({}))",
+                emit_conditions(*ip_block),
+                emit_conditions(*count),
+                emit_conditions(*mask)
+            )
+        }
+        ConditionIr::GetAZs(region) => {
+            format!("Fn.getAzs({})", emit_conditions(*region))
+        }
+        ConditionIr::If(cond_name, if_true, if_false) => {
+            format!(
+                "{} ? {} : {}",
+                camel_case(&cond_name),
+                emit_conditions(*if_true),
+                emit_conditions(*if_false)
+            )
+        }
+        ConditionIr::ImportValue(x) => {
+            format!("Fn.importValue({})", emit_conditions(*x))
+        }
+        ConditionIr::Join(sep, list) => {
+            let items: Vec<String> = list.into_iter().map(emit_conditions).collect();
+            format!(
+                "String.join(\"{sep}\", {items})",
+                sep = sep.escape_debug(),
+                items = items.join(", ")
+            )
+        }
         ConditionIr::Map(_, tlk, slk) => {
             format!(
                 "Fn.map({}, {})",
@@ -611,6 +644,16 @@ fn emit_conditions(condition: ConditionIr) -> String {
         }
         ConditionIr::Select(index, str) => {
             format!("Fn.select({index:?}, {})", emit_conditions(*str))
+        }
+        ConditionIr::Sub(parts) => {
+            let mut items: Vec<String> = Vec::new();
+            for part in parts {
+                match part {
+                    ConditionIr::Str(lit) => items.push(format!("{lit:?}")),
+                    other => items.push(emit_conditions(other)),
+                }
+            }
+            items.join(" + ")
         }
     }
 }
