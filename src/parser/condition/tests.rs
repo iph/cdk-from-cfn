@@ -249,6 +249,122 @@ fn condition_ref() {
     assert_eq!(expected, serde_yaml::from_str("Ref: LogicalID").unwrap());
 }
 
+#[test]
+fn condition_base64() {
+    let expected = ConditionValue::Base64(Box::new(ConditionValue::String("hello".into())));
+    assert_eq!(
+        expected,
+        serde_yaml::from_str("!Base64 hello").unwrap()
+    );
+    assert_eq!(
+        expected,
+        serde_yaml::from_str("Fn::Base64: hello").unwrap()
+    );
+}
+
+#[test]
+fn condition_cidr() {
+    let expected = ConditionValue::Cidr(
+        Box::new(ConditionValue::String("192.168.0.0/24".into())),
+        Box::new(ConditionValue::String("6".into())),
+        Box::new(ConditionValue::String("5".into())),
+    );
+    assert_eq!(
+        expected,
+        serde_yaml::from_str("!Cidr [\"192.168.0.0/24\", 6, 5]").unwrap()
+    );
+    assert_eq!(
+        expected,
+        serde_yaml::from_str("Fn::Cidr: [\"192.168.0.0/24\", 6, 5]").unwrap()
+    );
+}
+
+#[test]
+fn condition_get_att_pair() {
+    let expected = ConditionValue::GetAtt("MyResource".into(), "Arn".into());
+    assert_eq!(
+        expected,
+        serde_yaml::from_str("!GetAtt [MyResource, Arn]").unwrap()
+    );
+    assert_eq!(
+        expected,
+        serde_yaml::from_str("Fn::GetAtt: [MyResource, Arn]").unwrap()
+    );
+}
+
+#[test]
+fn condition_get_att_dotted() {
+    let expected = ConditionValue::GetAtt("MyResource".into(), "Arn".into());
+    assert_eq!(
+        expected,
+        serde_yaml::from_str("!GetAtt MyResource.Arn").unwrap()
+    );
+    assert_eq!(
+        expected,
+        serde_yaml::from_str("Fn::GetAtt: MyResource.Arn").unwrap()
+    );
+}
+
+#[test]
+fn condition_get_azs() {
+    let expected = ConditionValue::GetAZs(Box::new(ConditionValue::String("us-east-1".into())));
+    assert_eq!(
+        expected,
+        serde_yaml::from_str("!GetAZs us-east-1").unwrap()
+    );
+    assert_eq!(
+        expected,
+        serde_yaml::from_str("Fn::GetAZs: us-east-1").unwrap()
+    );
+}
+
+#[test]
+fn condition_import_value() {
+    let expected = ConditionValue::ImportValue(Box::new(ConditionValue::String(
+        "SharedValue".into(),
+    )));
+    assert_eq!(
+        expected,
+        serde_yaml::from_str("!ImportValue SharedValue").unwrap()
+    );
+    assert_eq!(
+        expected,
+        serde_yaml::from_str("Fn::ImportValue: SharedValue").unwrap()
+    );
+}
+
+#[test]
+fn condition_join() {
+    let expected = ConditionValue::Join(
+        ",".into(),
+        vec![
+            ConditionValue::String("a".into()),
+            ConditionValue::String("b".into()),
+        ],
+    );
+    assert_eq!(
+        expected,
+        serde_yaml::from_str("!Join [\",\", [a, b]]").unwrap()
+    );
+    assert_eq!(
+        expected,
+        serde_yaml::from_str("Fn::Join: [\",\", [a, b]]").unwrap()
+    );
+}
+
+#[test]
+fn condition_sub_simple() {
+    let expected = ConditionValue::Sub("Hello ${World}".into(), None);
+    assert_eq!(
+        expected,
+        serde_yaml::from_str("!Sub \"Hello ${World}\"").unwrap()
+    );
+    assert_eq!(
+        expected,
+        serde_yaml::from_str("Fn::Sub: \"Hello ${World}\"").unwrap()
+    );
+}
+
 // Functions are boolean operators and Conditions top level must end in a boolean, so this tests
 // confirm failures for using intrinsics incorrectly.
 #[test]

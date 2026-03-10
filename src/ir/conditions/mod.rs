@@ -6,6 +6,7 @@ use topological_sort::TopologicalSort;
 use super::reference::PseudoParameter;
 
 use crate::ir::reference::{Origin, Reference};
+use crate::ir::sub::{sub_parse_tree, SubValue};
 use crate::parser::condition::{ConditionFunction, ConditionValue};
 use crate::util::Hasher;
 
@@ -47,9 +48,16 @@ pub enum ConditionIr {
     Condition(String),
 
     // Cloudformation meta-functions
+    Base64(Box<ConditionIr>),
+    Cidr(Box<ConditionIr>, Box<ConditionIr>, Box<ConditionIr>),
+    GetAZs(Box<ConditionIr>),
+    If(String, Box<ConditionIr>, Box<ConditionIr>),
+    ImportValue(Box<ConditionIr>),
+    Join(String, Vec<ConditionIr>),
     Map(String, Box<ConditionIr>, Box<ConditionIr>),
-    Split(String, Box<ConditionIr>),
     Select(usize, Box<ConditionIr>),
+    Split(String, Box<ConditionIr>),
+    Sub(Vec<ConditionIr>),
 
     // End of recursion, the base primitives to work with
     Str(String),
@@ -85,7 +93,15 @@ impl ConditionFunction {
                 ConditionIr::Or(or_list)
             }
             Self::Condition(x) => ConditionIr::Condition(x),
-            Self::If { .. } => unimplemented!(),
+            Self::If {
+                condition_name,
+                if_true,
+                if_false,
+            } => {
+                let if_true = if_true.into_ir();
+                let if_false = if_false.into_ir();
+                ConditionIr::If(condition_name, Box::new(if_true), Box::new(if_false))
+            }
         }
     }
 }
@@ -94,11 +110,40 @@ impl ConditionValue {
     fn into_ir(self) -> ConditionIr {
         match self {
             Self::Function(function) => function.into_ir(),
+            Self::Base64(x) => {
+                let x = x.into_ir();
+                ConditionIr::Base64(Box::new(x))
+            }
+            Self::Cidr(ip_block, count, cidr_bits) => {
+                let ip_block = ip_block.into_ir();
+                let count = count.into_ir();
+                let cidr_bits = cidr_bits.into_ir();
+                ConditionIr::Cidr(Box::new(ip_block), Box::new(count), Box::new(cidr_bits))
+            }
             Self::FindInMap(name, x, y) => {
                 let x = x.into_ir();
                 let y = y.into_ir();
 
                 ConditionIr::Map(name, Box::new(x), Box::new(y))
+            }
+            Self::GetAtt(logical_name, attribute_name) => ConditionIr::Ref(Reference {
+                origin: Origin::GetAttribute {
+                    attribute: attribute_name,
+                    conditional: false,
+                },
+                name: logical_name,
+            }),
+            Self::GetAZs(x) => {
+                let x = x.into_ir();
+                ConditionIr::GetAZs(Box::new(x))
+            }
+            Self::ImportValue(x) => {
+                let x = x.into_ir();
+                ConditionIr::ImportValue(Box::new(x))
+            }
+            Self::Join(sep, list) => {
+                let list = list.into_iter().map(ConditionValue::into_ir).collect();
+                ConditionIr::Join(sep, list)
             }
             Self::Split(delimiter, x) => {
                 let x = x.into_ir();
@@ -107,6 +152,38 @@ impl ConditionValue {
             Self::Select(index, x) => {
                 let x = x.into_ir();
                 ConditionIr::Select(index, Box::new(x))
+            }
+            Self::Sub(template, replaces) => {
+                let mut excess_map = std::collections::HashMap::new();
+                if let Some(replaces) = replaces {
+                    for (key, val) in replaces {
+                        excess_map.insert(key, val.into_ir());
+                    }
+                }
+
+                let vars = sub_parse_tree(&template).unwrap_or_else(|_| {
+                    vec![SubValue::String(template.clone())]
+                });
+                let parts = vars
+                    .into_iter()
+                    .map(|x| match x {
+                        SubValue::String(s) => ConditionIr::Str(s),
+                        SubValue::Variable(v) => match excess_map.remove(&v) {
+                            Some(ir) => ir,
+                            None => {
+                                let mut origin = Origin::Parameter;
+                                if let Some(s) = PseudoParameter::try_from(&v) {
+                                    origin = Origin::PseudoParameter(s);
+                                }
+                                ConditionIr::Ref(Reference {
+                                    origin,
+                                    name: v,
+                                })
+                            }
+                        },
+                    })
+                    .collect();
+                ConditionIr::Sub(parts)
             }
             Self::String(x) => ConditionIr::Str(x),
             Self::Ref(name) => {
@@ -195,9 +272,22 @@ impl ConditionValue {
             Self::Condition(cond) => {
                 topo_sort.add_dependency(cond.as_str(), logical_id);
             }
+            Self::Base64(x) | Self::GetAZs(x) | Self::ImportValue(x) => {
+                x.find_dependencies(logical_id, topo_sort);
+            }
+            Self::Cidr(ip_block, count, cidr_bits) => {
+                ip_block.find_dependencies(logical_id, topo_sort);
+                count.find_dependencies(logical_id, topo_sort);
+                cidr_bits.find_dependencies(logical_id, topo_sort);
+            }
             Self::FindInMap(_, key1, key2) => {
                 key1.find_dependencies(logical_id, topo_sort);
                 key2.find_dependencies(logical_id, topo_sort);
+            }
+            Self::Join(_, list) => {
+                for item in list {
+                    item.find_dependencies(logical_id, topo_sort);
+                }
             }
             Self::Split(_, key1) => {
                 key1.find_dependencies(logical_id, topo_sort);
@@ -205,8 +295,15 @@ impl ConditionValue {
             Self::Select(_, key1) => {
                 key1.find_dependencies(logical_id, topo_sort);
             }
+            Self::Sub(_, replaces) => {
+                if let Some(replaces) = replaces {
+                    for (_, val) in replaces {
+                        val.find_dependencies(logical_id, topo_sort);
+                    }
+                }
+            }
             Self::Function(func) => func.find_dependencies(logical_id, topo_sort),
-            Self::Ref(_) | Self::String(_) => {}
+            Self::Ref(_) | Self::String(_) | Self::GetAtt(_, _) => {}
         }
     }
 }
